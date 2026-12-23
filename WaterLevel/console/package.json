@@ -1,0 +1,1 @@
+{"name":"mizulog-console","private":true,"version":"1.0.0","type":"module","scripts":{"dev":"python3 dev_server.py","build":"node build.mjs","test":"node --test tests/*.test.mjs"}}

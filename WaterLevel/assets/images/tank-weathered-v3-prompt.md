@@ -1,0 +1,2 @@
+Built-in image_gen edit. Target: tank-deep-v2.png. Reference: actual cropped farm tank photo.
+Prompt: Preserve tank geometry, angle, proportions, silver rim and transparent background. Add irregular olive-green algae across the lower interior back wall and corners; faded green-yellow exterior stains, vertical runoff streaks, small brown dirt spots and mineral water marks like the real photo. Keep silver metal visible and weathering moderate. Keep empty without water. No new tank, scenery, text, plumbing, holes or exterior shadow.

@@ -1,0 +1,343 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "WaterLevel login-free read-only dashboard; IAM-authenticated ingestion",
+  "Resources": {
+    "Table": {
+      "Type": "AWS::DynamoDB::Table",
+      "Properties": {
+        "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "pk",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "sk",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "pk",
+            "KeyType": "HASH"
+          },
+          {
+            "AttributeName": "sk",
+            "KeyType": "RANGE"
+          }
+        ],
+        "TimeToLiveSpecification": {
+          "AttributeName": "expiresAt",
+          "Enabled": true
+        },
+        "SSESpecification": {
+          "SSEEnabled": true
+        },
+        "PointInTimeRecoverySpecification": {
+          "PointInTimeRecoveryEnabled": true
+        }
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "Logs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-api"
+        },
+        "RetentionInDays": 14
+      }
+    },
+    "Role": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "OnlyWaterLevelTableAndLogs",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:PutItem",
+                    "dynamodb:Query"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Table",
+                      "Arn"
+                    ]
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Logs",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "Function": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "FunctionName": {
+          "Fn::Sub": "${AWS::StackName}-api"
+        },
+        "Runtime": "python3.13",
+        "Handler": "index.handler",
+        "Role": {
+          "Fn::GetAtt": [
+            "Role",
+            "Arn"
+          ]
+        },
+        "Timeout": 10,
+        "MemorySize": 128,
+        "Environment": {
+          "Variables": {
+            "TABLE_NAME": {
+              "Ref": "Table"
+            },
+            "CONSOLE_CLIENT_ID": "79smmnd1hu18jo5h61ikhdjhse"
+          }
+        },
+        "Code": {
+          "ZipFile": "\"\"\"WaterLevel API. Public water telemetry read/write API; HTTPS and input validation remain enabled.\"\"\"\nimport base64\nimport json\nimport math\nimport os\nimport time\nfrom decimal import Decimal\n\nTANKS = ('tank-1', 'tank-2', 'tank-3')\nPLACE = {'tank-1': 'A', 'tank-2': 'A', 'tank-3': 'B'}\n_table = None\n\n\ndef table():\n    global _table\n    if _table is None:\n        import boto3\n        _table = boto3.resource('dynamodb').Table(os.environ['TABLE_NAME'])\n    return _table\n\n\ndef reply(code, body):\n    return {'statusCode': code, 'headers': {'content-type': 'application/json', 'cache-control': 'no-store'},\n            'body': json.dumps(body, default=lambda n: float(n) if isinstance(n, Decimal) else str(n))}\n\n\ndef number(value, low, high):\n    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:\n        raise ValueError('Invalid numeric value')\n    return value\n\n\ndef validate(body, now):\n    tank = body.get('tankId')\n    if tank not in TANKS:\n        raise ValueError('Unknown tankId')\n    percent = number(body.get('percent'), 0, 100)\n    # Timestamp is UTC epoch seconds; reject expired or future samples.\n    measured = int(number(body.get('measuredAt'), now - 86400, now + 300))\n    source = body.get('source', 'sensor')\n    if source not in ('sensor', 'test'):\n        raise ValueError('source must be sensor or test')\n    sample = {'tankId': tank, 'place': PLACE[tank], 'percent': Decimal(str(percent)),\n              'measuredAt': measured, 'receivedAt': now, 'source': source}\n    if 'distanceMm' in body:\n        sample['distanceMm'] = Decimal(str(number(body['distanceMm'], 0, 10000)))\n    return sample\n\n\ndef validate_calibration(points):\n    if not isinstance(points, list) or not 2 <= len(points) <= 8:\n        raise ValueError('2〜8個の校正点が必要です')\n    result = [{'mm': number(p.get('mm'), 30, 4500), 'percent': number(p.get('percent'), 0, 100)} for p in points]\n    if result[0]['percent'] != 100 or result[-1]['percent'] != 0:\n        raise ValueError('満水100％から空0％の順に指定してください')\n    for a, b in zip(result, result[1:]):\n        if a['mm'] >= b['mm'] or a['percent'] <= b['percent']:\n            raise ValueError('距離が長くなる順・残量が小さくなる順に指定してください')\n    return result\n\n\ndef device_authorized(event):\n    import hashlib, hmac\n    token = (event.get('headers') or {}).get('authorization', '')\n    expected = os.environ.get('CALIBRATION_DEVICE_TOKEN_SHA256', '')\n    return bool(expected and token.startswith('Bearer ') and hmac.compare_digest(hashlib.sha256(token[7:].encode()).hexdigest(), expected))\n\n\ndef calibration_passcode_authorized(event):\n    import hashlib, hmac\n    headers = {k.lower(): v for k, v in (event.get('headers') or {}).items()}\n    code = headers.get('x-calibration-passcode', '')\n    expected = os.environ.get('CALIBRATION_PASSCODE_SHA256', '')\n    return bool(expected and isinstance(code, str) and len(code) == 4\n                and hmac.compare_digest(hashlib.sha256(code.encode()).hexdigest(), expected))\n\n\ndef calibration_rows():\n    return [table().get_item(Key={'pk': 'C#'+id, 'sk': 'DESIRED'}, ConsistentRead=True).get('Item') for id in TANKS]\n\n\ndef calibration_get(now):\n    rows = calibration_rows()\n    devices = [table().get_item(Key={'pk':'D#'+id,'sk':'LATEST'}, ConsistentRead=True).get('Item') for id in DEVICES]\n    tanks = []\n    for id, desired in zip(TANKS, rows):\n        report = next((d for d in devices if d and any(x['tankId'] == id for x in d.get('sensors', []))), None)\n        sensor = next((x for x in (report or {}).get('sensors', []) if x['tankId'] == id), None)\n        at = int(report['lastSeenAt']) - (int((sensor or {}).get('ageMs', 0))+999)//1000 if report else None\n        fresh = bool(sensor and sensor.get('valid') and at and 0 <= now-at <= 120)\n        current = next((c for d in devices if d and d['deviceId'] == 'gateway-01' for c in d.get('calibration', []) if c['tankId'] == id), None)\n        tanks.append({'tankId': id, 'desired': clean(desired), 'current': clean(current),\n                      'measurement': {'distanceMm': sensor.get('distanceMm') if sensor else None, 'measuredAt': at, 'fresh': fresh}})\n    return {'tanks': tanks, 'serverTime': now}\n\n\ndef calibration_request(event, now, method):\n    import uuid\n    if method == 'GET':\n        return reply(200, calibration_get(now))\n    if method != 'POST':\n        return reply(405, {'message': 'Method not allowed'})\n    raw = event.get('body', '{}')\n    if event.get('isBase64Encoded'):\n        raw = base64.b64decode(raw, validate=True).decode()\n    if len(raw) > 4096:\n        raise ValueError('Payload too large')\n    body = json.loads(raw);id = body.get('tankId')\n    if id not in TANKS:\n        raise ValueError('Unknown tank')\n    points = validate_calibration(body.get('points'))\n    expected = body.get('expectedRevision')\n    if expected is not None and (not isinstance(expected, str) or len(expected)>64):\n        raise ValueError('Invalid revision')\n    item = {'pk': 'C#'+id, 'sk': 'DESIRED', 'tankId': id, 'points': points,\n            'revision': uuid.uuid4().hex, 'requestedAt': now, 'status': 'pending'}\n    options = {'ConditionExpression':'attribute_not_exists(pk)'} if expected is None else {'ConditionExpression':'revision = :revision', 'ExpressionAttributeValues':{':revision':expected}}\n    if not conditional_put(item, **options):\n        return reply(409, {'message': '別の画面で校正が変更されました。更新してから保存してください。'})\n    return reply(202, {'accepted':True, 'calibration':clean(item)})\n\n\ndef calibration_device(event, now, method):\n    if not device_authorized(event):\n        return reply(401, {'message':'Device authentication required'})\n    if method == 'GET':\n        return reply(200, {'calibrations':[clean(x) for x in calibration_rows() if x], 'serverTime':now})\n    if method != 'POST':\n        return reply(405, {'message':'Method not allowed'})\n    raw=event.get('body','{}')\n    if len(raw)>2048:raise ValueError('Payload too large')\n    body=json.loads(raw);id=body.get('tankId');rev=body.get('revision')\n    if id not in TANKS or not isinstance(rev,str) or len(rev)!=32:raise ValueError('Invalid acknowledgement')\n    current=table().get_item(Key={'pk':'C#'+id,'sk':'DESIRED'}, ConsistentRead=True).get('Item')\n    if not current or current['revision']!=rev:\n        return reply(409, {'message':'Superseded revision'})\n    if current.get('status')!='applied':\n        current.update(status='applied', appliedAt=now)\n        if not conditional_put(current, ConditionExpression='revision = :revision', ExpressionAttributeValues={':revision':rev}):\n            return reply(409, {'message':'Superseded revision'})\n    return reply(200, {'accepted':True})\n\n\ndef handler(event, context):\n    try:\n        method = event['requestContext']['http']['method']\n        path = event.get('rawPath', '')\n        now = int(time.time())\n        if method == 'POST' and path == '/measurements':\n            raw = event.get('body', '{}')\n            if event.get('isBase64Encoded'):\n                raw = base64.b64decode(raw).decode('utf-8')\n            if len(raw) > 4096:\n                raise ValueError('Payload too large')\n            body = json.loads(raw)\n            if not isinstance(body, dict):\n                raise ValueError('Expected an object')\n            sample = validate(body, now)\n            pk = sample['tankId']\n            # Same tank/timestamp is idempotent. Never replace newer latest data.\n            try:\n                table().put_item(Item={'pk': pk, 'sk': 'LATEST', **sample},\n                                 ConditionExpression='attribute_not_exists(measuredAt) OR measuredAt < :t',\n                                 ExpressionAttributeValues={':t': sample['measuredAt']})\n            except Exception as error:\n                if getattr(error, 'response', {}).get('Error', {}).get('Code') != 'ConditionalCheckFailedException':\n                    raise\n            table().put_item(Item={'pk': pk, 'sk': f\"H#{sample['measuredAt']:010d}\",\n                                   'expiresAt': sample['measuredAt'] + 90 * 86400, **sample},\n                             ConditionExpression='attribute_not_exists(pk)')\n            return reply(201, {'accepted': True, 'sample': sample})\n        if method == 'GET' and path == '/tanks':\n            result = []\n            for tank in TANKS:\n                item = table().get_item(Key={'pk': tank, 'sk': 'LATEST'}, ConsistentRead=True).get('Item')\n                result.append({'tankId': tank, 'place': PLACE[tank], 'latest': clean(item),\n                               'stale': item is None or now - int(item['measuredAt']) > 1800})\n            return reply(200, {'tanks': result, 'serverTime': now})\n        if method == 'GET' and path.startswith('/tanks/') and path.endswith('/history'):\n            from boto3.dynamodb.conditions import Key\n            tank = path.split('/')[2]\n            if tank not in TANKS:\n                raise ValueError('Unknown tankId')\n            query = event.get('queryStringParameters') or {}\n            hours = int(query.get('hours', '24'))\n            if hours not in (24, 168, 720):\n                raise ValueError('hours must be 24, 168 or 720')\n            options = {'KeyConditionExpression': Key('pk').eq(tank) & Key('sk').between(\n                f'H#{now - hours * 3600:010d}', f'H#{now + 300:010d}'),\n                'ScanIndexForward': True, 'Limit': 500, 'ConsistentRead': True}\n            cursor = query.get('cursor')\n            if cursor:\n                # A cursor can only continue the selected tank and history range.\n                if not cursor.startswith('H#') or not cursor[2:].isdigit() or len(cursor) != 12:\n                    raise ValueError('Invalid cursor')\n                options['ExclusiveStartKey'] = {'pk': tank, 'sk': cursor}\n            result = table().query(**options)\n            return reply(200, {'samples': [clean(x) for x in result.get('Items', [])],\n                               'cursor': result.get('LastEvaluatedKey', {}).get('sk')})\n        return reply(404, {'message': 'Not found'})\n    except (ValueError, TypeError, KeyError, UnicodeDecodeError) as error:\n        return reply(400, {'message': str(error)})\n    except Exception as error:\n        if getattr(error, 'response', {}).get('Error', {}).get('Code') == 'ConditionalCheckFailedException':\n            return reply(200, {'accepted': True, 'duplicate': True})\n        # Do not log tokens, payloads or private details.\n        print(json.dumps({'errorType': type(error).__name__, 'requestId': getattr(context, 'aws_request_id', None)}))\n        return reply(500, {'message': 'Service unavailable'})\n\n\ndef clean(item):\n    return {k: v for k, v in item.items() if k not in ('pk', 'sk', 'expiresAt')} if item else None\n\n# Diagnostics share the existing table and IAM role; public water API stays compatible.\nwater_handler = handler\nDEVICES = ('gateway-01', 'water-01', 'water-02')\nRETENTION = 14 * 86400\n\n\ndef integer(v, low=0, high=2**53-1):\n    n = number(v, low, high)\n    if int(n) != n:\n        raise ValueError('Expected integer')\n    return int(n)\n\n\ndef boolean(v):\n    if not isinstance(v, bool):\n        raise ValueError('Expected boolean')\n    return v\n\n\ndef text(v, maximum=80):\n    if not isinstance(v, str) or len(v) > maximum:\n        raise ValueError('Invalid text')\n    return v\n\n\ndef boot_metadata(source, target, now):\n    if source.get('bootCount') is not None:\n        target['bootCount'] = integer(source['bootCount'], 1, 2**32-1)\n    if 'bootJournalPersistent' in source and source['bootJournalPersistent'] is not None:\n        target['bootJournalPersistent'] = boolean(source['bootJournalPersistent'])\n    entries = source.get('bootEvents') or []\n    if not isinstance(entries, list) or len(entries) > 4:\n        raise ValueError('Invalid boot journal')\n    target['bootEvents'] = []\n    seen = set()\n    for entry in entries:\n        count = integer(entry.get('count'), 1, 2**32-1)\n        if count in seen:\n            raise ValueError('Duplicate boot counter')\n        seen.add(count)\n        at = integer(entry.get('at'), 0, now+300)\n        quality = entry.get('timeQuality', 'unknown')\n        if quality not in ('estimated', 'device', 'unknown') or (not at and quality != 'unknown') or (at and quality == 'unknown'):\n            raise ValueError('Invalid boot timestamp')\n        reason = integer(entry.get('reason'), 0, 20)\n        if reason == 8:  # ESP_RST_DEEPSLEEP is never a restart event.\n            continue\n        target['bootEvents'].append({'bootId': integer(entry.get('bootId'), 0, 2**32-1),\n                                     'count': count, 'reason': reason, 'at': at, 'timeQuality': quality})\n\n\ndef validate_telemetry(b, now):\n    if not isinstance(b, dict) or b.get('gatewayId') != 'gateway-01':\n        raise ValueError('Unknown gateway')\n    g = {'deviceId': 'gateway-01', 'bootId': integer(b.get('bootId'), 0, 2**32-1),\n         'seq': integer(b.get('seq'), 0, 2**32-1), 'uptimeMs': integer(b.get('uptimeMs')),\n         'firmware': text(b.get('firmware'), 24), 'lastSeenAt': now}\n    for name in ('radioOk', 'storageOk', 'ntpSynced'):\n        g[name] = boolean(b.get(name))\n    for name, low, high in [('wifiRssi', -150, 0), ('queueDepth', 0, 320), ('queueCapacity', 1, 320),\n                             ('freeHeap', 0, 16000000), ('minFreeHeap', 0, 16000000),\n                             ('lastHttp', -2000, 599), ('telemetryHttp', -2000, 599), ('bootCount', 0, 2**32-1)]:\n        if name in b:\n            g[name] = integer(b[name], low, high)\n    boot_metadata(b, g, now)\n    calibration = b.get('calibration', [])\n    if not isinstance(calibration, list) or len(calibration) > 3:\n        raise ValueError('Invalid calibration')\n    g['calibration'] = []\n    seen = set()\n    for c in calibration:\n        if c.get('tankId') not in TANKS or c['tankId'] in seen:\n            raise ValueError('Invalid calibration tank')\n        seen.add(c['tankId'])\n        points = c.get('points', [])\n        if not isinstance(points, list) or len(points) > 8:\n            raise ValueError('Invalid calibration points')\n        g['calibration'].append({'tankId': c['tankId'], 'ready': boolean(c.get('ready')),\n                                 'points': [{'mm': number(p.get('mm'), 30, 4500), 'percent': number(p.get('percent'), 0, 100)} for p in points]})\n    children = b.get('children', [])\n    if not isinstance(children, list) or len(children) > 2:\n        raise ValueError('Invalid children')\n    result = [g]\n    seen = set()\n    for c in children:\n        id = c.get('deviceId')\n        if id not in DEVICES[1:] or id in seen:\n            raise ValueError('Unknown or duplicate child')\n        seen.add(id)\n        age = integer(c.get('seenAgeMs'), 0, RETENTION*1000)\n        child = {'deviceId': id, 'bootId': integer(c.get('bootId'), 0, 2**32-1),\n                 'seq': integer(c.get('seq'), 0, 2**32-1), 'lastSeenAt': now - (age+999)//1000,\n                 'rssi': number(c.get('rssi'), -160, 0), 'snr': number(c.get('snr'), -50, 50)}\n        for name, low, high in [('uptimeMs', 0, 2**53-1), ('wakeCount', 0, 2**32-1),\n                               ('periodSec', 1, 86400), ('retryCount', 0, 3)]:\n            if name in c:\n                child[name] = integer(c[name], low, high)\n        if 'firmware' in c:\n            child['firmware'] = text(c['firmware'], 24)\n        if 'sleepEnabled' in c:\n            child['sleepEnabled'] = boolean(c['sleepEnabled'])\n        if 'lastAck' in c:\n            child['lastAck'] = None if c['lastAck'] is None else boolean(c['lastAck'])\n        boot_metadata(c, child, now)\n        sensors = c.get('sensors')\n        wanted = ('tank-1', 'tank-2') if id == 'water-01' else ('tank-3',)\n        if not isinstance(sensors, list) or len(sensors) != len(wanted):\n            raise ValueError('Invalid sensors')\n        child['sensors'] = []\n        sensor_ids = set()\n        for s in sensors:\n            tank = s.get('tankId')\n            if tank not in wanted or tank in sensor_ids:\n                raise ValueError('Invalid sensor tank')\n            sensor_ids.add(tank)\n            ok = boolean(s.get('valid'))\n            sensor = {'tankId': tank, 'valid': ok, 'distanceMm': number(s.get('distanceMm'), 30, 4500) if ok else None}\n            for name, high in [('samples', 5), ('spreadMm', 4500), ('ageMs', 2**32-1), ('checksumErrors', 2**32-1)]:\n                if name in s:\n                    sensor[name] = integer(s[name], 0, high)\n            child['sensors'].append(sensor)\n        result.append(child)\n    return result\n\n\ndef decimalize(obj):\n    return json.loads(json.dumps(obj), parse_float=Decimal)\n\n\ndef conditional_put(item, **kwargs):\n    try:\n        table().put_item(Item=decimalize(item), **kwargs)\n        return True\n    except Exception as error:\n        if getattr(error, 'response', {}).get('Error', {}).get('Code') != 'ConditionalCheckFailedException':\n            raise\n        return False\n\n\nBOOT_RETENTION = 90 * 86400\n\n\ndef store_boot_events(d, now):\n    for entry in d.get('bootEvents', []):\n        # Counter + boot ID identifies a boot across all heartbeats and deep sleep wakes.\n        identity = f\"{entry['count']:010d}#{entry['bootId']:010d}\"\n        marker_key = {'pk': 'BOOT#'+d['deviceId'], 'sk': 'ID#'+identity}\n        conditional_put({**marker_key, 'firstSeenAt': now, 'expiresAt': now+BOOT_RETENTION},\n                        ConditionExpression='attribute_not_exists(pk)')\n        marker = table().get_item(Key=marker_key, ConsistentRead=True)['Item']\n        item = {'pk': marker_key['pk'], 'sk': f\"B#{int(marker['firstSeenAt']):010d}#{identity}\",\n                'deviceId': d['deviceId'], **entry, 'firstSeenAt': int(marker['firstSeenAt']),\n                'expiresAt': int(marker['firstSeenAt'])+BOOT_RETENTION}\n        # Later clock sync may repair an unknown timestamp, but never erase a known one.\n        old = table().get_item(Key={'pk': item['pk'], 'sk': item['sk']}, ConsistentRead=True).get('Item')\n        if not old:\n            conditional_put(item, ConditionExpression='attribute_not_exists(pk)')\n        elif not old.get('at') and item['at']:\n            conditional_put(item, ConditionExpression='attribute_exists(pk) AND #at = :zero',\n                            ExpressionAttributeNames={'#at': 'at'}, ExpressionAttributeValues={':zero': 0})\n        code = 'DEVICE_RESTARTED' if entry['count'] > 1 else 'DEVICE_FIRST_BOOT'\n        conditional_put({'pk': 'EVENTS', 'sk': f\"E#{int(marker['firstSeenAt']):010d}#BOOT#{d['deviceId']}#{identity}\",\n                         'id': 'BOOT#'+d['deviceId']+'#'+identity, 'deviceId': d['deviceId'],\n                         'at': int(marker['firstSeenAt']), 'level': 'WARN' if entry['reason'] in (4,5,6,7,9) else 'INFO',\n                         'code': code, 'message': '再起動記録を受信しました' if entry['count'] > 1 else '初回起動記録を受信しました',\n                         'details': item, 'expiresAt': int(marker['firstSeenAt'])+RETENTION},\n                        ConditionExpression='attribute_not_exists(pk)')\n\n\n\ndef read_boot_events(id, now, cursor=None):\n    from boto3.dynamodb.conditions import Key\n    pk = 'BOOT#'+id\n    low, high = f'B#{now-BOOT_RETENTION:010d}', f'B#{now+1:010d}'\n    options = {'KeyConditionExpression': Key('pk').eq(pk) & Key('sk').between(low, high),\n               'ScanIndexForward': False, 'Limit': 100, 'ConsistentRead': True}\n    if cursor:\n        try:\n            key = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())\n            if set(key) != {'pk','sk'} or key['pk'] != pk or not low <= key['sk'] <= high:\n                raise ValueError('Invalid cursor')\n        except Exception:\n            raise ValueError('Invalid cursor')\n        options['ExclusiveStartKey'] = key\n    result = table().query(**options)\n    key = result.get('LastEvaluatedKey')\n    return [clean(x) for x in result.get('Items', []) if int(x.get('expiresAt', 0)) > now], base64.urlsafe_b64encode(json.dumps(key).encode()).decode() if key else None\n\n\ndef store_diagnostics(devices, now):\n    saved = []\n    for d in devices:\n        store_boot_events(d, now)\n        pk = 'D#' + d['deviceId']\n        identity = f\"{d['bootId']:010d}#{d['seq']:010d}\"\n        marker_key = {'pk': pk, 'sk': 'P#' + identity}\n        # Claim a stable first receive time. Retrying a partially written heartbeat\n        # repairs history/latest without making an old child packet look fresh.\n        marker = {**marker_key, 'at': d['lastSeenAt'], 'expiresAt': now+RETENTION}\n        conditional_put(marker, ConditionExpression='attribute_not_exists(pk)')\n        marker = table().get_item(Key=marker_key, ConsistentRead=True)['Item']\n        d['lastSeenAt'] = int(marker['at'])\n        history_key = f\"H#{d['lastSeenAt']:010d}#{identity}\"\n        conditional_put({'pk': pk, 'sk': history_key, **d, 'expiresAt': now+RETENTION},\n                        ConditionExpression='attribute_not_exists(pk)')\n        conditional_put({'pk': pk, 'sk': 'LATEST', **d},\n                         ConditionExpression='attribute_not_exists(lastSeenAt) OR lastSeenAt < :t OR (lastSeenAt = :t AND bootId = :b AND seq < :q)',\n                         ExpressionAttributeValues={':t': d['lastSeenAt'], ':b': d['bootId'], ':q': d['seq']})\n        # Stable event key makes retry safe. Event content depends only on packet,\n        # so concurrent writes and retries cannot erase a fault with another label.\n        faulty = d.get('radioOk') is False or d.get('storageOk') is False or d.get('queueDepth', 0) >= 320 or any(not s['valid'] for s in d.get('sensors', []))\n        code = 'DEVICE_FAULT' if faulty else 'DEVICE_STARTED' if d['seq'] == 1 else 'GATEWAY_REPORT' if d['deviceId'] == 'gateway-01' else 'LORA_RECEIVED'\n        message = '装置から異常状態の報告がありました' if faulty else '親機の診断情報を保存しました' if d['deviceId'] == 'gateway-01' else '親機で子機の測定データを受信しました'\n        event = {'id': d['deviceId']+'#'+identity, 'at': d['lastSeenAt'], 'deviceId': d['deviceId'],\n                 'level': 'WARN' if faulty else 'INFO', 'code': code, 'message': message,\n                 'bootId': d['bootId'], 'seq': d['seq'], 'details': d}\n        conditional_put({'pk': 'EVENTS', 'sk': f\"E#{d['lastSeenAt']:010d}#{event['id']}\", **event,\n                         'expiresAt': now+RETENTION}, ConditionExpression='attribute_not_exists(pk)')\n        saved.append(d['deviceId'])\n    return saved\n\n\ndef authorized(event):\n    claims = event.get('requestContext', {}).get('authorizer', {}).get('jwt', {}).get('claims', {})\n    return (claims.get('token_use') == 'access' and claims.get('client_id') == os.environ.get('CONSOLE_CLIENT_ID', '!unconfigured')\n            and 'mizulog/read' in claims.get('scope', '').split())\n\n\ndef read_page(pk, prefix, now, query, limit):\n    from boto3.dynamodb.conditions import Key\n    hours = integer(int(query.get('hours', '24')), 1, 720)\n    if hours not in (24, 168, 720):\n        raise ValueError('hours must be 24, 168 or 720')\n    low, high = f'{prefix}#{now-hours*3600:010d}', f'{prefix}#{now+1:010d}'\n    options = {'KeyConditionExpression': Key('pk').eq(pk) & Key('sk').between(low, high),\n               'ScanIndexForward': prefix != 'E', 'Limit': limit, 'ConsistentRead': True}\n    if query.get('cursor'):\n        try:\n            cursor = json.loads(base64.urlsafe_b64decode(query['cursor'].encode()).decode())\n        except Exception:\n            raise ValueError('Invalid cursor')\n        if set(cursor) != {'pk','sk'} or cursor['pk'] != pk or not isinstance(cursor['sk'], str) or not low <= cursor['sk'] <= high:\n            raise ValueError('Invalid cursor')\n        options['ExclusiveStartKey'] = cursor\n    result = table().query(**options)\n    next_key = result.get('LastEvaluatedKey')\n    return [clean(x) for x in result.get('Items', []) if int(x.get('expiresAt', now+1)) > now], base64.urlsafe_b64encode(json.dumps(next_key).encode()).decode() if next_key else None\n\n\ndef handler(event, context):\n    path = event.get('rawPath', '')\n    method = event.get('requestContext', {}).get('http', {}).get('method')\n    if path != '/telemetry' and path != '/device/calibration' and path != '/app/calibration' and not path.startswith('/console/'):\n        return water_handler(event, context)\n    try:\n        now = int(time.time())\n        if path == '/app/calibration':\n            if not calibration_passcode_authorized(event):\n                return reply(401, {'message': 'パスコードを確認してください。'})\n            return calibration_request(event, now, method)\n        if path == '/device/calibration':\n            return calibration_device(event, now, method)\n        if method == 'POST' and path == '/telemetry':\n            raw = event.get('body', '{}')\n            if event.get('isBase64Encoded'):\n                raw = base64.b64decode(raw, validate=True).decode()\n            if len(raw) > 16384:\n                raise ValueError('Payload too large')\n            devices = validate_telemetry(json.loads(raw), now)\n            saved = store_diagnostics(devices, now)\n            return reply(201, {'accepted': True, 'devices': saved, 'serverTime': now})\n        if not authorized(event):\n            return reply(401, {'message': 'Administrator login required'})\n        if path == '/console/calibration':\n            return calibration_request(event, now, method)\n        if method != 'GET':\n            return reply(404, {'message': 'Not found'})\n        query = event.get('queryStringParameters') or {}\n        if path == '/console/overview':\n            devices = [clean(table().get_item(Key={'pk': 'D#'+id, 'sk': 'LATEST'}, ConsistentRead=True).get('Item')) for id in DEVICES]\n            tanks = json.loads(water_handler({'rawPath':'/tanks', 'requestContext':{'http':{'method':'GET'}}}, context)['body'])['tanks']\n            return reply(200, {'devices': [x for x in devices if x], 'tanks': tanks, 'serverTime': now})\n        if path.startswith('/console/tanks'):\n            return water_handler({**event, 'rawPath': path.removeprefix('/console')}, context)\n        if path == '/console/restarts':\n            id = query.get('device')\n            if id not in DEVICES:\n                raise ValueError('Unknown device')\n            events, cursor = read_boot_events(id, now, query.get('cursor'))\n            return reply(200, {'events': events, 'cursor': cursor, 'retentionDays': 90})\n        if path == '/console/logs':\n            events, cursor = read_page('EVENTS', 'E', now, {**query, 'hours':'720'}, 100)\n            return reply(200, {'events': events, 'cursor': cursor})\n        if path == '/console/history':\n            id = query.get('device')\n            if id not in DEVICES:\n                raise ValueError('Unknown device')\n            samples, cursor = read_page('D#'+id, 'H', now, query, 500)\n            return reply(200, {'samples': samples, 'cursor': cursor})\n        return reply(404, {'message': 'Not found'})\n    except (ValueError, TypeError, KeyError, UnicodeDecodeError):\n        return reply(400, {'message': 'Invalid diagnostic request'})\n    except Exception as error:\n        print(json.dumps({'errorType': type(error).__name__, 'requestId': getattr(context, 'aws_request_id', None)}))\n        return reply(500, {'message': 'Service unavailable'})\n"
+        }
+      },
+      "DependsOn": "Logs"
+    },
+    "Api": {
+      "Type": "AWS::ApiGatewayV2::Api",
+      "Properties": {
+        "Name": {
+          "Fn::Sub": "${AWS::StackName}-api"
+        },
+        "ProtocolType": "HTTP",
+        "CorsConfiguration": {
+          "AllowOrigins": [
+            "https://d2zawdpnxdsds2.cloudfront.net",
+            "http://127.0.0.1:5178"
+          ],
+          "AllowMethods": [
+            "GET",
+            "POST",
+            "OPTIONS"
+          ],
+          "AllowHeaders": [
+            "authorization",
+            "content-type"
+          ],
+          "MaxAge": 600
+        }
+      }
+    },
+    "Integration": {
+      "Type": "AWS::ApiGatewayV2::Integration",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "IntegrationType": "AWS_PROXY",
+        "IntegrationUri": {
+          "Fn::GetAtt": [
+            "Function",
+            "Arn"
+          ]
+        },
+        "PayloadFormatVersion": "2.0"
+      }
+    },
+    "Latest": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "GET /tanks",
+        "Target": {
+          "Fn::Sub": "integrations/${Integration}"
+        },
+        "AuthorizationType": "NONE"
+      }
+    },
+    "History": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "GET /tanks/{tankId}/history",
+        "Target": {
+          "Fn::Sub": "integrations/${Integration}"
+        },
+        "AuthorizationType": "NONE"
+      }
+    },
+    "Ingest": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "POST /measurements",
+        "Target": {
+          "Fn::Sub": "integrations/${Integration}"
+        },
+        "AuthorizationType": "NONE"
+      }
+    },
+    "Stage": {
+      "Type": "AWS::ApiGatewayV2::Stage",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "StageName": "$default",
+        "AutoDeploy": true,
+        "DefaultRouteSettings": {
+          "ThrottlingBurstLimit": 10,
+          "ThrottlingRateLimit": 5
+        },
+        "RouteSettings": {
+          "POST /telemetry": {
+            "ThrottlingBurstLimit": 5,
+            "ThrottlingRateLimit": 1
+          }
+        }
+      },
+      "DependsOn": [
+        "Telemetry",
+        "Console"
+      ]
+    },
+    "Invoke": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "Function"
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*"
+        }
+      }
+    },
+    "Authorizer": {
+      "Type": "AWS::ApiGatewayV2::Authorizer",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "AuthorizerType": "JWT",
+        "IdentitySource": [
+          "$request.header.Authorization"
+        ],
+        "Name": "MizulogAdmin",
+        "JwtConfiguration": {
+          "Audience": [
+            "79smmnd1hu18jo5h61ikhdjhse"
+          ],
+          "Issuer": "https://cognito-idp.ap-northeast-1.amazonaws.com/ap-northeast-1_3x0Z8qcbw"
+        }
+      }
+    },
+    "Telemetry": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "POST /telemetry",
+        "Target": {
+          "Fn::Join": [
+            "/",
+            [
+              "integrations",
+              {
+                "Ref": "Integration"
+              }
+            ]
+          ]
+        },
+        "AuthorizationType": "NONE"
+      }
+    },
+    "Console": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "GET /console/{proxy+}",
+        "Target": {
+          "Fn::Join": [
+            "/",
+            [
+              "integrations",
+              {
+                "Ref": "Integration"
+              }
+            ]
+          ]
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "Authorizer"
+        },
+        "AuthorizationScopes": [
+          "mizulog/read"
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "ApiUrl": {
+      "Value": {
+        "Fn::Sub": "https://${Api}.execute-api.${AWS::Region}.amazonaws.com"
+      }
+    },
+    "Region": {
+      "Value": {
+        "Ref": "AWS::Region"
+      }
+    },
+    "TableName": {
+      "Value": {
+        "Ref": "Table"
+      }
+    },
+    "FunctionName": {
+      "Value": {
+        "Ref": "Function"
+      }
+    }
+  }
+}

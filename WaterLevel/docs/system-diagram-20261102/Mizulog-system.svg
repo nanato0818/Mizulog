@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1680" height="1360" viewBox="0 0 1680 1360"><defs><marker id="a" markerWidth="9" markerHeight="9" refX="8" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8" fill="none" stroke="#42747c" stroke-width="1.5"/></marker></defs><rect width="1680" height="1360" fill="#f4f9fa"/><style>text{font-family:'Hiragino Sans','Noto Sans CJK JP',sans-serif;fill:#153b45}.title{font-size:32px;font-weight:700}.sub{font-size:17px;fill:#56717a}.section{font-size:21px;font-weight:700}.node{font-size:20px;font-weight:700}.body{font-size:17px}.small{font-size:15px;fill:#56717a}.arrow{fill:none;stroke:#42747c;stroke-width:2;marker-end:url(#a)}</style>
+<text x="40" y="55" class="title">Mizulog｜水位監視システム構成図</text>
+<text x="40" y="88" class="sub">3水槽・親機1台・子機2台  /  2026年11月2日 作成  /  既存コード・設定と直近の確認記録に基づく</text>
+<rect x="30" y="120" width="440" height="760" rx="22" fill="#e6f1f3"/>
+<text x="52" y="158" class="section">01  牧場・事務所</text>
+<rect x="535" y="120" width="620" height="760" rx="22" fill="#e6f1f3"/>
+<text x="557" y="158" class="section">02  AWS（東京リージョン）</text>
+<rect x="1220" y="120" width="430" height="760" rx="22" fill="#e6f1f3"/>
+<text x="1242" y="158" class="section">03  自宅・外出先</text>
+<rect x="55" y="185" width="390" height="100" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="73" y="216" class="node">子機01：水槽1・2</text>
+<text x="73" y="244" class="body">距離センサー2個 → ESP32-S3</text>
+<text x="73" y="269" class="body">測定した距離・測定状態を送信</text>
+<rect x="55" y="305" width="390" height="100" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="73" y="336" class="node">子機02：水槽3</text>
+<text x="73" y="364" class="body">距離センサー1個 → ESP32-S3</text>
+<text x="73" y="389" class="body">子機は事務所のWi-Fi接続不要</text>
+<path d="M140 285 V290 H40 V455 H160" class="arrow"/>
+<text x="65" y="438" class="small">LoRa：測定・診断 →</text>
+<path d="M250 405 V455" class="arrow"/>
+<rect x="75" y="465" width="350" height="125" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="93" y="496" class="node">事務所の親機</text>
+<text x="93" y="524" class="body">LoRa受信・保存後にACK返信</text>
+<text x="93" y="549" class="body">距離 → 補正 → 水位％へ変換</text>
+<text x="93" y="574" class="body">送信待ちを内部保存・再送</text>
+<path d="M250 590 V630" class="arrow"/>
+<text x="270" y="615" class="small">2.4GHz Wi-Fi</text>
+<rect x="75" y="640" width="350" height="100" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="93" y="671" class="node">事務所のWi-Fiルーター</text>
+<text x="93" y="699" class="body">親機をインターネットへ接続</text>
+<text x="93" y="724" class="body">自宅のスマホと同じWi-Fiは不要</text>
+<path d="M425 690 H500 V285 H560" class="arrow"/>
+<text x="470" y="675" class="small">HTTPS</text>
+<rect x="560" y="185" width="570" height="125" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="578" y="216" class="node">API Gateway → Lambda</text>
+<text x="578" y="244" class="body">API受付・入力検証・データ処理</text>
+<text x="578" y="269" class="body">水位 / 診断 / 履歴 / 補正・動作設定 / OTA</text>
+<text x="578" y="294" class="body">装置の送信・アプリ・管理画面で経路を分離</text>
+<path d="M845 310 V350" class="arrow"/>
+<text x="865" y="336" class="small">保存・参照</text>
+<rect x="620" y="360" width="450" height="105" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="638" y="391" class="node">DynamoDB</text>
+<text x="638" y="419" class="body">水位・履歴・診断ログ・再起動履歴</text>
+<text x="638" y="444" class="body">補正・動作設定・通知先と通知設定</text>
+<rect x="560" y="505" width="570" height="95" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="578" y="536" class="node">S3 → CloudFront</text>
+<text x="578" y="564" class="body">管理コンソール・案内・USB更新ページを配信</text>
+<text x="578" y="589" class="body">Webファイルの保管とHTTPS配信</text>
+<rect x="560" y="625" width="570" height="95" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="578" y="656" class="node">Cognito</text>
+<text x="578" y="684" class="body">管理者ログイン → JWTで詳細APIにアクセス</text>
+<text x="578" y="709" class="body">一般アプリの閲覧・通知登録とは別の認証</text>
+<rect x="560" y="745" width="570" height="100" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="578" y="776" class="node">S3（更新ファイル用・非公開）</text>
+<text x="578" y="804" class="body">親機が認証付きAPIから更新情報を取得</text>
+<text x="578" y="829" class="body">署名・ハッシュを検証してOTA更新</text>
+<rect x="1245" y="185" width="380" height="110" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="1263" y="216" class="node">Mizulog アプリ</text>
+<text x="1263" y="244" class="body">iPhone / Android</text>
+<text x="1263" y="269" class="body">水位・履歴をHTTPSで取得</text>
+<text x="1263" y="294" class="body">通知設定・補正操作</text>
+<path d="M1245 244 H1158 V270 H1130" class="arrow"/>
+<text x="1158" y="227" class="small">APIへ取得要求</text>
+<rect x="1245" y="365" width="380" height="110" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="1263" y="396" class="node">管理者コンソール（Web）</text>
+<text x="1263" y="424" class="body">ブラウザーから状態・ログを確認</text>
+<text x="1263" y="449" class="body">通信強度・再起動・設定の確認</text>
+<text x="1263" y="474" class="body">Cognitoで管理者ログイン</text>
+<path d="M1130 550 H1190 V425 H1245" class="arrow"/>
+<text x="1155" y="531" class="small">画面配信</text>
+<text x="1245" y="525" class="small">どこからでもインターネット経由で閲覧</text>
+<text x="1245" y="553" class="small">アプリ表示の更新と通知の配信は別経路</text>
+<rect x="1245" y="625" width="380" height="95" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="1263" y="656" class="node">スマホの通知表示</text>
+<text x="1263" y="684" class="body">AWS → SNS → APNs / FCM</text>
+<text x="1263" y="709" class="body">OSの通知許可・端末の通信が必要</text>
+<text x="55" y="794" class="small">← ACK：親機に保存できたことの返信</text>
+<text x="55" y="821" class="small">ACKはAWSへの保存完了ではない</text>
+<text x="55" y="849" class="small">補正・動作設定は親機がAWSから取得</text>
+<text x="40" y="925" class="section">04  自動通知の流れ（アプリを開いていなくても判定）</text>
+<rect x="40" y="950" width="350" height="120" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="58" y="981" class="node">① EventBridge</text>
+<text x="58" y="1009" class="body">1分ごとに通知処理を起動</text>
+<text x="58" y="1034" class="body">※子機の測定周期とは別</text>
+<rect x="445" y="950" width="350" height="120" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="463" y="981" class="node">② 通知用Lambda</text>
+<text x="463" y="1009" class="body">DynamoDBの最新値と設定を参照</text>
+<text x="463" y="1034" class="body">水不足・測定途絶を判定</text>
+<rect x="850" y="950" width="350" height="120" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="868" y="981" class="node">③ Amazon SNS</text>
+<text x="868" y="1009" class="body">登録済みの端末宛てに送信</text>
+<text x="868" y="1034" class="body">Apple / Googleへ配信依頼</text>
+<rect x="1255" y="950" width="385" height="120" rx="14" fill="#ffffff" stroke="#bdd4da"/>
+<text x="1273" y="981" class="node">④ APNs / FCM → スマホ</text>
+<text x="1273" y="1009" class="body">iPhone：Apple APNs</text>
+<text x="1273" y="1034" class="body">Android：Google FCM</text>
+<path d="M390 1010 H445" class="arrow"/>
+<path d="M795 1010 H850" class="arrow"/>
+<path d="M1200 1010 H1255" class="arrow"/>
+<text x="40" y="1116" class="body">初回登録：アプリで通知ON → OSの許可 → 端末トークン取得 → API → SNSの通知先作成・DynamoDBへ設定保存</text>
+<text x="40" y="1150" class="body">通常の判定：残量が設定値以下で水不足通知。新しい有効データが一定時間届かない場合は測定途絶通知。</text>
+<text x="40" y="1184" class="small">通知の登録・送信の成功と、端末への実到達は別。iPhoneは実機、Androidは仮想端末で到達確認した記録あり。</text>
+<line x1="40" y1="1220" x2="1640" y2="1220" stroke="#bdd4da"/>
+<text x="40" y="1255" class="small">保守：USB更新は現地PCから。OTAは親機のみ導入済みで、実際の遠隔更新試験は未実施。子機は現地で更新。</text>
+<text x="40" y="1285" class="small">現地の親機は2.4.0。次回訪問用2.5.0は更新候補として別管理。本図はAWSの現在の稼働状況を保証するものではありません。</text>
+<text x="40" y="1315" class="small">親機のWi-Fiが切れるとクラウド更新は停止。受信済みデータは保存上限内で保持・再送。スマホにはAWSに届いたデータが表示されます。</text>
+</svg>

@@ -1,0 +1,3 @@
+Built-in image_gen used.
+
+Final prompt: Edit this cow illustration. Preserve its cute simple flat shapes, pose, proportions and colors. Remove ALL surrounding glow, halo, shadow, blurred edge, gradients and lighting effects. Make this a crisp flat-color sticker with opaque solid color shapes and clean antialiased edges on a genuinely fully transparent background. Outside the cow silhouette must be fully transparent, with zero white haze or luminous fringe. Flatten the coat to solid white, patches solid charcoal, muzzle solid pink, horns solid cream, collar solid aqua. No added elements or text.

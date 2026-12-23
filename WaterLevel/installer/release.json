@@ -1,0 +1,10 @@
+{
+  "version": "2.4.0",
+  "target": "28:84:85:8A:AB:C4",
+  "imageBytes": 1015376,
+  "imageSha256": "0aaac183e061e7482020c40aedaae8ddacd05e38de193e00b623faeb1f5fdf73",
+  "partitionsBytes": 3072,
+  "partitionsSha256": "1d9cca96de0fe07ad7fc0648b9878ddecd9ce565e38b589ad20fea698ed4c80c",
+  "bootloaderBytes": 15104,
+  "bootloaderSha256": "1776e4dd896a69d0a5c2e79957b0e2a88aa4129b1381d6478683515a1f6af343"
+}

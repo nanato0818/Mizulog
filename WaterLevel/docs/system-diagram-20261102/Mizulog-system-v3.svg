@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1180" viewBox="0 0 1800 1180"><defs><marker id="end" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto-start-reverse"><path d="M1,1 L8,5 L1,9" fill="none" stroke="#397d89" stroke-width="1.6"/></marker></defs><rect width="1800" height="1180" fill="#f7fafb"/><style>text{font-family:'Hiragino Sans','Noto Sans CJK JP',sans-serif;fill:#193b45}.title{font-size:38px;font-weight:700}.region{font-size:28px;font-weight:700}.name{font-size:26px;font-weight:700}.desc{font-size:22px;fill:#526e77}.label{font-size:22px;fill:#397d89;font-weight:600}</style>
+<text x="45" y="70" class="title" text-anchor="start">Mizulog｜システム構成</text>
+<rect x="40" y="130" width="380" height="620" rx="20" fill="#e9f2f4"/>
+<text x="64" y="175" class="region" text-anchor="start">牧場</text>
+<rect x="510" y="130" width="340" height="620" rx="20" fill="#e9f2f4"/>
+<text x="534" y="175" class="region" text-anchor="start">事務所</text>
+<rect x="940" y="130" width="400" height="620" rx="20" fill="#e9f2f4"/>
+<text x="964" y="175" class="region" text-anchor="start">AWS</text>
+<rect x="1430" y="130" width="330" height="620" rx="20" fill="#e9f2f4"/>
+<text x="1454" y="175" class="region" text-anchor="start">利用者</text>
+<rect x="65" y="235" width="330" height="100" rx="12" fill="white" stroke="#bed2d8" stroke-width="2"/>
+<text x="230.0" y="274" class="name" text-anchor="middle">子機01</text>
+<text x="230.0" y="308" class="desc" text-anchor="middle">水槽1・2／センサー2個</text>
+<rect x="65" y="405" width="330" height="100" rx="12" fill="white" stroke="#bed2d8" stroke-width="2"/>
+<text x="230.0" y="444" class="name" text-anchor="middle">子機02</text>
+<text x="230.0" y="478" class="desc" text-anchor="middle">水槽3／センサー1個</text>
+<rect x="535" y="300" width="290" height="100" rx="12" fill="white" stroke="#bed2d8" stroke-width="2"/>
+<text x="680.0" y="339" class="name" text-anchor="middle">親機</text>
+<text x="680.0" y="373" class="desc" text-anchor="middle">受信・保存・水位計算</text>
+<path d="M395 285 H465 V325 H535" fill="none" stroke="#397d89" stroke-width="3" marker-end="url(#end)"/>
+<path d="M395 455 H465 V375 H535" fill="none" stroke="#397d89" stroke-width="3" marker-end="url(#end)"/>
+<text x="465" y="245" class="label" text-anchor="middle">LoRa</text>
+<path d="M680 400 V475" fill="none" stroke="#397d89" stroke-width="3" marker-end="url(#end)"/>
+<text x="735" y="445" class="label" text-anchor="middle">Wi-Fi</text>
+<rect x="535" y="485" width="290" height="100" rx="12" fill="white" stroke="#bed2d8" stroke-width="2"/>
+<text x="680.0" y="524" class="name" text-anchor="middle">事務所ルーター</text>
+<text x="680.0" y="558" class="desc" text-anchor="middle">インターネットへ接続</text>
+<path d="M825 535 H895 V270 H965" fill="none" stroke="#397d89" stroke-width="3" marker-end="url(#end)"/>
+<text x="895" y="620" class="label" text-anchor="middle">HTTPS</text>
+<rect x="965" y="220" width="350" height="100" rx="12" fill="white" stroke="#bed2d8" stroke-width="2"/>
+<text x="1140.0" y="259" class="name" text-anchor="middle">API Gateway</text>
+<text x="1140.0" y="293" class="desc" text-anchor="middle">データの入口</text>
+<rect x="965" y="385" width="350" height="100" rx="12" fill="white" stroke="#bed2d8" stroke-width="2"/>
+<text x="1140.0" y="424" class="name" text-anchor="middle">Lambda</text>
+<text x="1140.0" y="458" class="desc" text-anchor="middle">データ処理</text>
+<rect x="965" y="550" width="350" height="100" rx="12" fill="white" stroke="#bed2d8" stroke-width="2"/>
+<text x="1140.0" y="589" class="name" text-anchor="middle">DynamoDB</text>
+<text x="1140.0" y="623" class="desc" text-anchor="middle">水位・履歴・設定を保存</text>
+<path d="M1140 320 V375" fill="none" stroke="#397d89" stroke-width="3" marker-end="url(#end)"/>
+<path d="M1140 485 V540" fill="none" stroke="#397d89" stroke-width="3" marker-end="url(#end)" marker-start="url(#end)"/>
+<rect x="1455" y="220" width="280" height="100" rx="12" fill="white" stroke="#bed2d8" stroke-width="2"/>
+<text x="1595.0" y="259" class="name" text-anchor="middle">Mizulogアプリ</text>
+<text x="1595.0" y="293" class="desc" text-anchor="middle">水位・履歴を確認</text>
+<rect x="1455" y="400" width="280" height="100" rx="12" fill="white" stroke="#bed2d8" stroke-width="2"/>
+<text x="1595.0" y="439" class="name" text-anchor="middle">管理コンソール</text>
+<text x="1595.0" y="473" class="desc" text-anchor="middle">状態・ログ・設定を確認</text>
+<path d="M1325 270 H1445" fill="none" stroke="#397d89" stroke-width="3" marker-end="url(#end)" marker-start="url(#end)"/>
+<path d="M1325 290 H1385 V450 H1445" fill="none" stroke="#397d89" stroke-width="3" marker-end="url(#end)" marker-start="url(#end)"/>
+<text x="1140" y="695" class="desc" text-anchor="middle">画面配信：S3 → CloudFront</text>
+<text x="1140" y="730" class="desc" text-anchor="middle">管理者認証：Cognito</text>
+<text x="230" y="690" class="desc" text-anchor="middle">子機のWi-Fi接続は不要</text>
+<text x="680" y="690" class="desc" text-anchor="middle">親機だけWi-Fiに接続</text>
+<text x="45" y="820" class="region" text-anchor="start">自動通知の流れ</text>
+<rect x="45" y="865" width="390" height="105" rx="12" fill="white" stroke="#bed2d8" stroke-width="2"/>
+<text x="240.0" y="904" class="name" text-anchor="middle">EventBridge → Lambda</text>
+<text x="240.0" y="938" class="desc" text-anchor="middle">1分ごとに水不足・途絶を判定</text>
+<rect x="495" y="865" width="330" height="105" rx="12" fill="white" stroke="#bed2d8" stroke-width="2"/>
+<text x="660.0" y="904" class="name" text-anchor="middle">Amazon SNS</text>
+<text x="660.0" y="938" class="desc" text-anchor="middle">登録済み端末へ送信</text>
+<rect x="885" y="865" width="350" height="105" rx="12" fill="white" stroke="#bed2d8" stroke-width="2"/>
+<text x="1060.0" y="904" class="name" text-anchor="middle">APNs / FCM</text>
+<text x="1060.0" y="938" class="desc" text-anchor="middle">Apple / Googleの通知配信</text>
+<rect x="1295" y="865" width="460" height="105" rx="12" fill="white" stroke="#bed2d8" stroke-width="2"/>
+<text x="1525.0" y="904" class="name" text-anchor="middle">スマホ</text>
+<text x="1525.0" y="938" class="desc" text-anchor="middle">アプリを閉じていても通知</text>
+<path d="M435 918 H485" fill="none" stroke="#397d89" stroke-width="3" marker-end="url(#end)"/>
+<path d="M825 918 H875" fill="none" stroke="#397d89" stroke-width="3" marker-end="url(#end)"/>
+<path d="M1235 918 H1285" fill="none" stroke="#397d89" stroke-width="3" marker-end="url(#end)"/>
+<text x="45" y="1035" class="name" text-anchor="start">初回登録</text>
+<text x="205" y="1035" class="desc" text-anchor="start">アプリで通知ON → OSで許可 → 端末トークンをAWSへ登録</text>
+<text x="45" y="1115" class="desc" text-anchor="start">矢印：データの流れ　　両矢印：取得要求と応答</text>
+</svg>

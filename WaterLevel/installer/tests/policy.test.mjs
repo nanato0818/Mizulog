@@ -1,0 +1,16 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {activationPlan,otaEntry,selectCrc,programVerified,validateFlashSize} from '../policy.mjs';
+const erased=()=>new Uint8Array(8192).fill(255);
+test('CRC matches official Arduino boot_app0 seq1 fixture',()=>{assert.equal(selectCrc(new Uint8Array([1,0,0,0])),0x4743989a);});
+test('first USB update preserves app0, writes app1 and NEW metadata in second sector',()=>{const p=activationPlan(erased());assert.equal(p.activeAddress,0x10000);assert.equal(p.address,0x340000);assert.equal(p.metadataAddress,0xf000);assert.equal(p.seq,2);assert.equal(new DataView(p.metadata.buffer).getUint32(24,true),0);});
+test('stock initial OTA entry preserves active sector',()=>{const b=erased();b.set(otaEntry(1,0xffffffff),0);const p=activationPlan(b);assert.equal(p.address,0x340000);assert.equal(p.metadataAddress,0xf000);});
+test('next update preserves active app1 and uses app0',()=>{const b=erased();b.set(otaEntry(1,2));b.set(otaEntry(2,2),4096);const p=activationPlan(b);assert.equal(p.address,0x10000);assert.equal(p.activeAddress,0x340000);assert.equal(p.metadataAddress,0xe000);});
+test('pending verification, corrupt and duplicate metadata block writing',()=>{for(const state of [0,1]){const b=erased();b.set(otaEntry(2,state),4096);assert.throws(()=>activationPlan(b));}const b=erased();b[0]=0;assert.throws(()=>activationPlan(b));const c=erased();c.set(otaEntry(1,2),0);c.set(otaEntry(1,2),4096);assert.throws(()=>activationPlan(c));});
+test('aborted attempted update does not replace known active app',()=>{const b=erased();b.set(otaEntry(1,2));b.set(otaEntry(2,4),4096);assert.equal(activationPlan(b).activeAddress,0x10000);});
+const digest=b=>Array.from(b).join(',');
+test('activation is written only after image validation, with eraseAll always false',async()=>{const calls=[];const p=activationPlan(erased());const image=new Uint8Array([1,2,3]);const writes=new Map();const fake={async writeFlash(o){assert.equal(o.eraseAll,false);assert.equal(o.fileArray.length,1);const f=o.fileArray[0];writes.set(f.address,f.data);calls.push(f.address);},async flashMd5sum(a){return digest(writes.get(a));}};await programVerified(fake,image,p,digest,()=>{});assert.deepEqual(calls,[0x340000,0xf000]);assert.ok(!calls.includes(0x10000));});
+test('corrupt image readback never activates it',async()=>{const calls=[];const fake={async writeFlash(o){calls.push(o.fileArray[0].address);},async flashMd5sum(){return 'bad';}};await assert.rejects(programVerified(fake,new Uint8Array([1]),activationPlan(erased()),digest,()=>{}));assert.deepEqual(calls,[0x340000]);});
+test('image transmission failure never activates it',async()=>{let writes=0;const fake={async writeFlash(){writes++;throw Error('connection lost');}};await assert.rejects(programVerified(fake,new Uint8Array([1]),activationPlan(erased()),digest,()=>{}));assert.equal(writes,1);});
+
+test('8MB and field-observed 16MB both cover the existing layout',()=>{for(const size of ['8MB','16MB'])assert.equal(validateFlashSize(size),size);});
+test('unknown and insufficient flash capacities remain blocked',()=>{for(const size of [undefined,null,'4MB','2MB','32MB',''])assert.throws(()=>validateFlashSize(size));});

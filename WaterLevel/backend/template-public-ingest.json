@@ -1,0 +1,249 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "WaterLevel public telemetry ingestion and dashboard (user-approved unauthenticated write)",
+  "Resources": {
+    "Table": {
+      "Type": "AWS::DynamoDB::Table",
+      "Properties": {
+        "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "pk",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "sk",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "pk",
+            "KeyType": "HASH"
+          },
+          {
+            "AttributeName": "sk",
+            "KeyType": "RANGE"
+          }
+        ],
+        "TimeToLiveSpecification": {
+          "AttributeName": "expiresAt",
+          "Enabled": true
+        },
+        "SSESpecification": {
+          "SSEEnabled": true
+        },
+        "PointInTimeRecoverySpecification": {
+          "PointInTimeRecoveryEnabled": true
+        }
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "Logs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-api"
+        },
+        "RetentionInDays": 14
+      }
+    },
+    "Role": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "OnlyWaterLevelTableAndLogs",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:PutItem",
+                    "dynamodb:Query"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Table",
+                      "Arn"
+                    ]
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Logs",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "Function": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "FunctionName": {
+          "Fn::Sub": "${AWS::StackName}-api"
+        },
+        "Runtime": "python3.13",
+        "Handler": "index.handler",
+        "Role": {
+          "Fn::GetAtt": [
+            "Role",
+            "Arn"
+          ]
+        },
+        "Timeout": 10,
+        "MemorySize": 128,
+        "Environment": {
+          "Variables": {
+            "TABLE_NAME": {
+              "Ref": "Table"
+            }
+          }
+        },
+        "Code": {
+          "ZipFile": "\"\"\"WaterLevel API. Public water telemetry read/write API; HTTPS and input validation remain enabled.\"\"\"\nimport base64\nimport json\nimport math\nimport os\nimport time\nfrom decimal import Decimal\n\nTANKS = ('tank-1', 'tank-2', 'tank-3')\nPLACE = {'tank-1': 'A', 'tank-2': 'A', 'tank-3': 'B'}\n_table = None\n\n\ndef table():\n    global _table\n    if _table is None:\n        import boto3\n        _table = boto3.resource('dynamodb').Table(os.environ['TABLE_NAME'])\n    return _table\n\n\ndef reply(code, body):\n    return {'statusCode': code, 'headers': {'content-type': 'application/json', 'cache-control': 'no-store'},\n            'body': json.dumps(body, default=lambda n: float(n) if isinstance(n, Decimal) else str(n))}\n\n\ndef number(value, low, high):\n    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:\n        raise ValueError('Invalid numeric value')\n    return value\n\n\ndef validate(body, now):\n    tank = body.get('tankId')\n    if tank not in TANKS:\n        raise ValueError('Unknown tankId')\n    percent = number(body.get('percent'), 0, 100)\n    # Timestamp is UTC epoch seconds; reject expired or future samples.\n    measured = int(number(body.get('measuredAt'), now - 86400, now + 300))\n    source = body.get('source', 'sensor')\n    if source not in ('sensor', 'test'):\n        raise ValueError('source must be sensor or test')\n    sample = {'tankId': tank, 'place': PLACE[tank], 'percent': Decimal(str(percent)),\n              'measuredAt': measured, 'receivedAt': now, 'source': source}\n    if 'distanceMm' in body:\n        sample['distanceMm'] = Decimal(str(number(body['distanceMm'], 0, 10000)))\n    return sample\n\n\ndef handler(event, context):\n    try:\n        method = event['requestContext']['http']['method']\n        path = event.get('rawPath', '')\n        now = int(time.time())\n        if method == 'POST' and path == '/measurements':\n            raw = event.get('body', '{}')\n            if event.get('isBase64Encoded'):\n                raw = base64.b64decode(raw).decode('utf-8')\n            if len(raw) > 4096:\n                raise ValueError('Payload too large')\n            body = json.loads(raw)\n            if not isinstance(body, dict):\n                raise ValueError('Expected an object')\n            sample = validate(body, now)\n            pk = sample['tankId']\n            # Same tank/timestamp is idempotent. Never replace newer latest data.\n            try:\n                table().put_item(Item={'pk': pk, 'sk': 'LATEST', **sample},\n                                 ConditionExpression='attribute_not_exists(measuredAt) OR measuredAt < :t',\n                                 ExpressionAttributeValues={':t': sample['measuredAt']})\n            except Exception as error:\n                if getattr(error, 'response', {}).get('Error', {}).get('Code') != 'ConditionalCheckFailedException':\n                    raise\n            table().put_item(Item={'pk': pk, 'sk': f\"H#{sample['measuredAt']:010d}\",\n                                   'expiresAt': sample['measuredAt'] + 90 * 86400, **sample},\n                             ConditionExpression='attribute_not_exists(pk)')\n            return reply(201, {'accepted': True, 'sample': sample})\n        if method == 'GET' and path == '/tanks':\n            result = []\n            for tank in TANKS:\n                item = table().get_item(Key={'pk': tank, 'sk': 'LATEST'}, ConsistentRead=True).get('Item')\n                result.append({'tankId': tank, 'place': PLACE[tank], 'latest': clean(item),\n                               'stale': item is None or now - int(item['measuredAt']) > 1800})\n            return reply(200, {'tanks': result, 'serverTime': now})\n        if method == 'GET' and path.startswith('/tanks/') and path.endswith('/history'):\n            from boto3.dynamodb.conditions import Key\n            tank = path.split('/')[2]\n            if tank not in TANKS:\n                raise ValueError('Unknown tankId')\n            query = event.get('queryStringParameters') or {}\n            hours = int(query.get('hours', '24'))\n            if hours not in (24, 168, 720):\n                raise ValueError('hours must be 24, 168 or 720')\n            options = {'KeyConditionExpression': Key('pk').eq(tank) & Key('sk').between(\n                f'H#{now - hours * 3600:010d}', f'H#{now + 300:010d}'),\n                'ScanIndexForward': True, 'Limit': 500, 'ConsistentRead': True}\n            cursor = query.get('cursor')\n            if cursor:\n                # A cursor can only continue the selected tank and history range.\n                if not cursor.startswith('H#') or not cursor[2:].isdigit() or len(cursor) != 12:\n                    raise ValueError('Invalid cursor')\n                options['ExclusiveStartKey'] = {'pk': tank, 'sk': cursor}\n            result = table().query(**options)\n            return reply(200, {'samples': [clean(x) for x in result.get('Items', [])],\n                               'cursor': result.get('LastEvaluatedKey', {}).get('sk')})\n        return reply(404, {'message': 'Not found'})\n    except (ValueError, TypeError, KeyError, UnicodeDecodeError) as error:\n        return reply(400, {'message': str(error)})\n    except Exception as error:\n        if getattr(error, 'response', {}).get('Error', {}).get('Code') == 'ConditionalCheckFailedException':\n            return reply(200, {'accepted': True, 'duplicate': True})\n        # Do not log tokens, payloads or private details.\n        print(json.dumps({'errorType': type(error).__name__, 'requestId': getattr(context, 'aws_request_id', None)}))\n        return reply(500, {'message': 'Service unavailable'})\n\n\ndef clean(item):\n    return {k: v for k, v in item.items() if k not in ('pk', 'sk', 'expiresAt')} if item else None\n"
+        }
+      },
+      "DependsOn": "Logs"
+    },
+    "Api": {
+      "Type": "AWS::ApiGatewayV2::Api",
+      "Properties": {
+        "Name": {
+          "Fn::Sub": "${AWS::StackName}-api"
+        },
+        "ProtocolType": "HTTP"
+      }
+    },
+    "Integration": {
+      "Type": "AWS::ApiGatewayV2::Integration",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "IntegrationType": "AWS_PROXY",
+        "IntegrationUri": {
+          "Fn::GetAtt": [
+            "Function",
+            "Arn"
+          ]
+        },
+        "PayloadFormatVersion": "2.0"
+      }
+    },
+    "Latest": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "GET /tanks",
+        "Target": {
+          "Fn::Sub": "integrations/${Integration}"
+        },
+        "AuthorizationType": "NONE"
+      }
+    },
+    "History": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "GET /tanks/{tankId}/history",
+        "Target": {
+          "Fn::Sub": "integrations/${Integration}"
+        },
+        "AuthorizationType": "NONE"
+      }
+    },
+    "Ingest": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "POST /measurements",
+        "Target": {
+          "Fn::Sub": "integrations/${Integration}"
+        },
+        "AuthorizationType": "NONE"
+      }
+    },
+    "Stage": {
+      "Type": "AWS::ApiGatewayV2::Stage",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "StageName": "$default",
+        "AutoDeploy": true,
+        "DefaultRouteSettings": {
+          "ThrottlingBurstLimit": 10,
+          "ThrottlingRateLimit": 5
+        }
+      }
+    },
+    "Invoke": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "Function"
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*"
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "ApiUrl": {
+      "Value": {
+        "Fn::Sub": "https://${Api}.execute-api.${AWS::Region}.amazonaws.com"
+      }
+    },
+    "Region": {
+      "Value": {
+        "Ref": "AWS::Region"
+      }
+    },
+    "TableName": {
+      "Value": {
+        "Ref": "Table"
+      }
+    },
+    "FunctionName": {
+      "Value": {
+        "Ref": "Function"
+      }
+    }
+  }
+}

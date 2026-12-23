@@ -1,0 +1,2 @@
+Built-in image_gen; reference is the user's cropped photo of the rear large tank.
+Prompt: Generate only the rear large metal tank, omitting the foreground tank. Preserve its tall deep rectangular geometry and photo viewing angle, width about 1.7 times total height, high front wall, chamfered corners, thin rolled silver rim, slightly tapered sides. Clean illustrated silver-gray galvanized metal, restrained realistic shading, empty without water. Transparent background; no surroundings, text, other tanks, added plumbing or exterior shadow.
